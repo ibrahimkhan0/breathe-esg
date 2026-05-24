@@ -1,69 +1,55 @@
-# DECISIONS.md — Ambiguity Resolution
+# Decisions
 
-## SAP: Format Choice
-
-**Decision:** Tab-delimited flat-file IDoc/BSEG-derived extract, not OData or BAPI.
-
-**Why:** SAP's OData services (via SAP Gateway) require client-specific configuration, certificates, and RFC access — none of which a new client onboarding day 1 will have set up for us. BAPIs require an RFC SDK that is a pain to deploy. Flat-file exports (SM35, FB03 exports, or scheduled ABAP jobs producing tab-delimited dumps) are what sustainability leads actually attach to emails. IDoc flat files are the path of least resistance for the SAP operator and the realistic deliverable we'd receive.
-
-**Column headers:** I chose to support both German (Werk, Kostenstelle, Menge, Mengeneinheit, Buchungsdatum) and English aliases, because SAP's language configuration is set per system and we have no control over it. A client in Germany will ship German headers. A multinational may ship English. We handle both via a column alias dictionary.
-
-**Decimal format:** European format (1.234,56) vs US format (1,234.56) is a real problem in SAP exports. The parser detects the pattern and normalises before parsing.
-
-**Date format:** SAP defaults to DD.MM.YYYY in German locale, YYYY-MM-DD in technical extracts. We try both.
-
-**Subset handled:** MM-to-GL (goods movement to general ledger) rows for fuel materials and procurement line items. Excluded: asset accounting, payroll, inter-company postings, credit memos (negative values get auto-flagged for analyst review, not silently ignored).
-
-**What I'd ask the PM:** Which SAP module is the client running? Which extract transaction is their basis team using? Do they have material master data we can join to, or do we rely on material descriptions only?
+Every ambiguity I hit, what I chose, and why.
 
 ---
 
-## Utility: Format Choice
+## SAP: flat file, not OData or BAPI
 
-**Decision:** CSV portal export (not PDF, not API).
+SAP has three realistic integration paths: OData services via SAP Gateway, BAPIs over RFC, or flat file exports. I chose flat file.
 
-**Why:** PDF parsing for utility bills is error-prone — every utility has a different bill layout, multi-page tables, scanned vs digital PDFs. Utility APIs exist (Green Button, some state-level APIs) but are US-centric, require OAuth, and most Indian utilities don't offer them. The realistic scenario for an Indian enterprise client is: the facilities manager logs into the BESCOM / MSEDCL / TPDDL portal, clicks "Download consumption history", gets a CSV. That's what we accept.
+OData requires client-specific configuration, certificates, and RFC access — none of which a new client will have set up for an external tool on day one. BAPIs need an RFC SDK that's painful to deploy. Flat files (exported from MB51, SE16N, or a scheduled ABAP job) are what a sustainability lead actually attaches to an email. That's the realistic input.
 
-**Billing period handling:** Utility billing periods don't align with calendar months. A bill might cover Jan 5 – Feb 7. We preserve `period_start` and `period_end`, and use the midpoint as `activity_date` for time-series placement. This is explicitly flagged in the UX — analysts know it's an approximation.
+I modeled the format after MB51 / BSEG exports — tab-delimited, mixed German/English headers depending on the system's language config, European decimal format (1.234,56), DD.MM.YYYY dates. Supporting both German and English column names was necessary because SAP's language setting is per-system and we have no control over it.
 
-**Emission factors:** Country-level grid average (CEA 2023 for India: 0.7082 kgCO₂e/kWh). We store the country code from the source file. In a real deployment, we'd want state-level factors (e.g., Karnataka vs Maharashtra have very different grids) and market-based vs location-based factors for Scope 2.
-
-**What I'd ask the PM:** Do any facilities have renewable energy certificates (RECs) or PPAs that would reduce Scope 2 under the market-based method? Do they want location-based, market-based, or both?
+**What I'd ask the PM:** Which SAP module and version are they on? Does their basis team have a standard extract job, or will we need to spec one? Do they have material master data we can join to, or are we classifying by description text only?
 
 ---
 
-## Corporate Travel: Format Choice
+## Utility: CSV portal export, not PDF or API
 
-**Decision:** Concur/Navan-style CSV export.
+Three options: PDF bill parsing, utility API (Green Button, state APIs), or CSV portal export.
 
-**Why:** Concur is the dominant T&E platform for Indian enterprises. Navan is growing. Both support CSV exports of trip data from their reporting modules. Unlike their APIs (which require OAuth, sandbox approval, and often a partner agreement), the CSV is what a travel manager can pull today.
+PDF parsing is fragile — every utility has a different bill layout, and Indian utilities (BESCOM, MSEDCL, TPDDL) have inconsistent formats even across billing periods. Green Button and similar APIs are US-centric; most Indian utilities don't offer them. The CSV export is available on every utility portal I checked and is what a facilities manager actually downloads.
 
-**Distance derivation:** Concur sometimes provides distance, sometimes doesn't. When absent, we derive from a hardcoded table of IATA airport pair distances. This is an approximation — we use great-circle distance, not actual flight path. For pairs not in our table, we fall back to 2,000 km. Both the derivation method and the fallback are preserved in `source_raw_json` and surfaced to analysts.
+One real complexity: billing periods don't align with calendar months. BESCOM bills on ~32-day cycles from the meter installation date. A bill covering Jan 5 – Feb 7 needs to be placed somewhere on a monthly timeline. I store both period dates and use the midpoint as `activity_date`, which is an approximation I surface to analysts rather than hide.
 
-**Cabin class multipliers:** DEFRA 2023 provides per-cabin emission factors. Business class at 2.9× economy is the commonly cited figure (it occupies ~2.9× the floor area per seat). We store the multiplier in the emission factor field.
+Emission factor: CEA 2023 national grid average for India, 0.708 kgCO₂e/kWh. State-level factors would be more accurate but require knowing which state each meter is in — that's a data quality problem for the client.
 
-**Hotel emissions:** We use a flat 31 kgCO₂e/room-night (DEFRA 2023 hotel average). A real implementation would want city-level or hotel-specific factors.
-
-**What I'd ask the PM:** Does the client use Concur or Navan? Do they want employee-level reporting, or just aggregate? Do they have a travel policy that caps cabin class by flight duration?
+**What I'd ask the PM:** Do any sites have rooftop solar or PPAs? If so, market-based Scope 2 could be zero even when location-based isn't. Do they want both methods?
 
 ---
 
-## Review Workflow
+## Travel: Concur-style CSV, not API
 
-**Decision:** Single-stage analyst approval (pending → approved/rejected), with optional flagging.
+Concur and Navan both have APIs but both require OAuth approval and often a partner agreement. The CSV export from their reporting modules is available to any admin today with no setup.
 
-**Why:** Multi-stage approval (analyst → manager → locked) adds complexity that isn't warranted for a prototype. The data model supports it (we have `reviewed_by` and `reviewed_at`), so it's an additive change.
+The main challenge is distance — Concur stores routes, not computed distances. When a flight row has no distance column (common), I derive it from an IATA airport pair lookup table. Pairs not in the table fall back to 2,000 km, which I flag for analyst review.
 
-**Auto-flagging:** We auto-flag rows with negative quantities (likely credit memos or reversals), zero quantities (data error), and CO₂e > 500 tonnes on a single row (scale error). These are conservative thresholds — we'd tune them based on client data in production.
+Cabin class matters a lot. A business class seat emits ~2.9× economy per DEFRA 2023 (floor area per seat ratio). I apply that multiplier at ingestion. The factor and multiplier are both stored on the record so analysts can see how the number was reached.
 
-**Bulk approve:** Supported for pending records, not for flagged ones. A flagged record needs individual analyst attention before approval.
+**What I'd ask the PM:** Concur or Navan? Do they want per-employee reporting or just aggregate? Is there a travel policy capping cabin class by flight duration?
 
 ---
 
-## Authentication
+## Review workflow: single-stage
 
-**Decision:** JWT with access + refresh tokens.
+I built approve/reject/flag with analyst notes, but not a second sign-off stage or a hard audit lock. The data model supports both — `status` can gain a `locked` value, and `reviewed_by` can become a join table — but multi-stage approval is something you'd design with the client's compliance team, not build speculatively.
 
-**Why:** Stateless, works for both the Django admin and the React SPA. Access token lifetime is 8 hours (a working day). Refresh is 7 days.
+Auto-flagging fires on: negative quantities (credit memos or reversals), zero quantities (likely a data error), and CO₂e over 500 tonnes on a single row (scale error). These are conservative — I'd tune thresholds once I'd seen real client data.
 
-**What's missing:** SSO (SAML/OIDC) integration for enterprise clients. Every large client will want to authenticate via their corporate IdP, not a username/password.
+---
+
+## Authentication: JWT, 8-hour access tokens
+
+Stateless, works for both the Django admin and the React SPA. 8 hours covers a working day. Missing: SSO via SAML/OIDC, which every enterprise client will eventually ask for.

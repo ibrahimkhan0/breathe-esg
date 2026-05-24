@@ -1,112 +1,86 @@
-# SOURCES.md — Data Source Research
+# Sources
 
-## Source 1: SAP Fuel & Procurement
+What I researched about each source format, what the sample data looks like and why, and what would break in a real deployment.
 
-### What We Researched
-SAP stores procurement and fuel data primarily in:
-- **EKKO/EKPO** — purchase order headers and line items
-- **MSEG/MKPF** — material documents (goods receipts/issues)
-- **BSEG** — accounting document line items (the GL posting)
+---
 
-Companies export this data via:
-- **SE16/SE16N** — table browser exports (CSV/XLSX)
-- **MB51** — material document list (standard report, exportable)
-- **ME2M/ME2N** — purchase order reports
-- **Scheduled ABAP jobs** — background jobs that dump BSEG + MARA joins to SFTP
+## SAP — Fuel & Procurement
 
-The most common format we found in real usage: **tab-delimited flat files** from MB51 or custom ABAP reports. Column headers vary by language setting. German SAP installations ship: Werk (Plant), Kostenstelle (Cost Centre), Menge (Quantity), Mengeneinheit (Unit of Measure), Buchungsdatum (Posting Date), Belegdatum (Document Date), Lieferant (Vendor).
+### What I researched
 
-### What Our Sample Data Looks Like and Why
+SAP stores procurement and fuel data across several tables: EKKO/EKPO for purchase orders, MSEG/MKPF for goods movements, BSEG for GL postings. Companies get this data out via SE16N table exports, MB51 (material document list), ME2M/ME2N purchase order reports, or custom ABAP jobs that dump to SFTP on a schedule.
+
+The most common real-world format is a tab-delimited flat file from MB51 or a custom extract. Column headers vary by the system's language setting — a German SAP installation ships: Werk (Plant), Kostenstelle (Cost Centre), Menge (Quantity), Mengeneinheit (Unit of Measure), Buchungsdatum (Posting Date), Lieferant (Vendor). An English installation ships the English equivalents. Both need to be handled.
+
+Number format follows the system locale. German locale uses periods as thousands separators and commas as decimal separators: `1.234,56` means one thousand two hundred thirty-four point five six. US locale is the reverse. The parser detects the pattern.
+
+### Why the sample data looks the way it does
 
 ```
 Belegnummer	Buchungsdatum	Werk	Kostenstelle	Materialbeschreibung	Menge	Mengeneinheit	Wert	Wahrung	Lieferant
 5100012301	15.01.2024	WK01	CC-MFG-01	Diesel Kraftstoff	1.234,56	L	98765	INR	BP India Ltd
 ```
 
-- **German headers** because the client's SAP is configured in German (realistic for subsidiaries of European companies operating in India)
-- **European decimal format** (1.234,56 = one thousand two hundred thirty-four point five six litres) because SAP's number format follows the system locale
-- **DD.MM.YYYY dates** for same reason
-- **Plant codes** (WK01, WK02, WK03) because SAP uses plant codes as the primary facility identifier, not human-readable names — a lookup table would be needed in production
-- **Material descriptions** in German (Diesel Kraftstoff = diesel fuel, Erdgas = natural gas) for the same locale reason
-- **Mix of fuel and procurement rows** in the same export — the parser classifies based on material description keywords
+- German headers because the client's SAP is configured in German — realistic for Indian subsidiaries of European companies
+- European decimal format because SAP follows the system locale
+- Plant codes (WK01, WK02) because that's how SAP identifies facilities — not human-readable without a lookup table
+- Mix of fuel rows (diesel, petrol, gas) and procurement rows (steel, chemicals) in the same extract — they come from the same GL table
 
-### What Would Break in Real Deployment
-1. **Plant code lookup table** — WK01 means nothing without master data. We'd need the client to share their plant-to-facility mapping.
-2. **Material master** — classification by description keywords is fragile. "Gas" could mean natural gas, gasoline, or cooking gas. Production needs SAP material group codes.
-3. **Credit memos** — negative quantities appear as reversals/corrections. We auto-flag them but don't automatically match them to the original posting.
-4. **Multi-currency** — we convert INR→USD at a fixed rate. Real deployments need daily FX rates for accurate spend-based Scope 3 factors.
-5. **Compressed IDocs** — if the client uses IDoc format (SAP-to-SAP transfer), the format is XML or positional flat-file with segment definitions, not CSV.
+### What would break in production
+
+Plant codes mean nothing without the client's plant master data. WK01 could be a factory in Pune or a warehouse in Chennai — we'd need a mapping table. Classification by material description keywords is also fragile: "Gas" could mean natural gas, LPG, or an unrelated material. Production needs material group codes from SAP master data. Credit memos (negative quantities) appear as reversals — we flag them but don't automatically match them to original postings.
 
 ---
 
-## Source 2: Utility Electricity
+## Utility — Electricity
 
-### What We Researched
-Indian utility portal exports (BESCOM Karnataka, MSEDCL Maharashtra, TPDDL Delhi, CESC Kolkata) typically offer:
-- **Download consumption history** — CSV with meter ID, billing period, kWh
-- Some portals also export: reactive units (kVAh), maximum demand (kW), power factor, tariff slab breakdowns
+### What I researched
 
-The CEA (Central Electricity Authority) publishes annual CO₂ emission factors by state and for the national grid. 2022-23 national average: **0.708 kgCO₂e/kWh** (CEA CO2 Baseline Database, Version 18).
+Indian utility portals (BESCOM Karnataka, MSEDCL Maharashtra, TPDDL Delhi, CESC Kolkata) all offer a consumption history download — CSV with meter ID, billing period dates, kWh consumed, tariff category, and cost. Some also export reactive units (kVAh), maximum demand (kW), and power factor, but these aren't needed for emissions calculations.
 
-Key complexity: **billing periods don't align with calendar months.** BESCOM bills on a 30-35 day cycle starting from meter installation date, not the first of the month. A billing period of Jan 5 – Feb 7 spans parts of two months. GHG reporting requires calendar-month or calendar-year totals. We use the period midpoint as the `activity_date` and note this as an approximation.
+The Central Electricity Authority (CEA) publishes annual CO₂ emission factors by state and for the national grid. 2022-23 national average: 0.708 kgCO₂e/kWh (CEA CO2 Baseline Database, Version 18). State-level factors vary significantly — Karnataka is hydro-heavy and much lower; states like Bihar are coal-heavy and higher.
 
-### What Our Sample Data Looks Like and Why
+Key real-world complexity: billing periods don't start on the first of the month. BESCOM bills on ~32-day cycles from the meter installation date. A bill covering Jan 5 – Feb 7 spans parts of two months. GHG reporting needs calendar-month totals. I use the midpoint as `activity_date` and store both period dates — analysts can see the approximation rather than having it hidden.
+
+### Why the sample data looks the way it does
 
 ```
-Meter ID,Location,Billing Period Start,Billing Period End,kWh,Tariff,Country,Cost,Currency
-MTR-BLR-001,Bangalore Office,2024-01-05,2024-02-07,45230,Commercial HT,IN,361840,INR
+MTR-BLR-002,Bangalore Factory,2024-01-05,2024-02-07,128450,Industrial HT,IN,1027600,INR
 ```
 
-- **Multiple meters per location** — large facilities have multiple meters (office vs factory vs data center), each with different tariff categories
-- **High Tension (HT) vs Low Tension (LT)** tariff categories — HT is above 11kV, used by industrial/large commercial customers; different tariff structures
-- **Data center meter** (MTR-BLR-003, 215,400 kWh) — deliberately high to represent a realistic data center draw, which would warrant scrutiny from an analyst
-- **Billing periods of 32-34 days** — not 30, not 31, to represent real utility billing cycles
+- Multiple meters per site (office vs factory vs data centre) — large facilities have separate meters on different tariff categories
+- HT (High Tension) vs LT (Low Tension) tariff codes — HT is above 11kV, used by industrial customers, billed differently
+- Billing periods of 32-34 days — not 30 or 31, to reflect real utility cycles
+- Data centre meter with 215,400 kWh — deliberately high to represent realistic DC consumption, which an analyst should scrutinize
 
-### What Would Break in Real Deployment
-1. **State-level EFs** — we use a national average. Karnataka (hydro-heavy) has a much lower EF than Bihar (coal-heavy). A sophisticated client would want state-level factors.
-2. **Market-based vs location-based Scope 2** — if the client has a PPA or RECs, the market-based Scope 2 could be zero even if the location-based factor is 0.708. We don't model this.
-3. **PDF bills** — clients without portal access send PDF bills. Not handled (see TRADEOFFS.md).
-4. **MWh/GJ units** — some industrial utility exports use MWh. We handle unit conversion, but GJ requires an assumption about energy content.
-5. **Net metering** — clients with rooftop solar will have bills with negative net consumption in some months. We auto-flag negative quantities but don't model solar generation.
+### What would break in production
+
+We use the national average EF. State-level factors would be more accurate but require knowing which state each meter is in. Market-based vs location-based Scope 2 isn't modeled — if the client has a PPA or RECs, market-based could be zero. Net metering rows (negative consumption from rooftop solar) would appear as negative quantities and get auto-flagged rather than handled correctly.
 
 ---
 
-## Source 3: Corporate Travel
+## Corporate Travel
 
-### What We Researched
-The two dominant T&E platforms in Indian enterprises are **Concur (SAP)** and **Navan (formerly TripActions)**. Both offer:
-- Trip booking records with origin/destination, traveler, class, cost
-- Report exports (CSV/XLSX) from their analytics/reporting modules
-- APIs (OAuth2, REST) for direct integration
+### What I researched
 
-Concur's standard report includes: Trip ID, Traveler Name, Travel Type (Air/Hotel/Ground), Origin, Destination, Travel Date, Cabin Class (Economy/Business/First), Amount, Currency, Cost Center.
+The two dominant T&E platforms for Indian enterprises are Concur (SAP) and Navan (formerly TripActions). Both export trip data as CSV from their reporting modules. A standard Concur report includes: Trip ID, Traveler, Travel Type (Air/Hotel/Ground), Origin, Destination, Travel Date, Cabin Class, Amount, Currency, Cost Centre.
 
-**What Concur doesn't always include:** distance. When booking a flight, Concur stores the route, not the computed distance. We derive distance from an IATA airport pair lookup table.
+What Concur doesn't reliably include: distance. The booking system stores the route, not the computed kilometers. I derive distance from an IATA airport pair lookup table covering ~40 common routes. Pairs not in the table fall back to 2,000 km and get flagged for analyst review.
 
-DEFRA 2023 provides:
-- Per-passenger-km EFs by haul and class (short <3h, medium 3-6h, long >6h)
-- Radiative Forcing Index (RFI) of 1.9× for aviation (accounts for contrail and high-altitude effects)
-- Hotel EFs (kgCO₂e/room-night) at 31 kg average
-- Ground transport EFs (taxi, train, car rental)
+DEFRA 2023 provides per-passenger-km emission factors by haul length and cabin class, including a Radiative Forcing Index (RFI) of 1.9× for aviation to account for contrails and high-altitude effects. Cabin class multipliers are based on floor area per seat: economy 1×, premium economy 1.6×, business 2.9×, first 4×. Hotel factor: 31 kgCO₂e/room-night (DEFRA 2023 average).
 
-Cabin class multipliers (relative to economy, by floor area per seat):
-- Economy: 1.0×, Premium Economy: 1.6×, Business: 2.9×, First: 4.0×
-
-### What Our Sample Data Looks Like and Why
+### Why the sample data looks the way it does
 
 ```
 TRP-2024-004,Amit Patel,flight,BOM,LHR,2024-01-20,2024-01-27,business,,,,285000,INR,CC-EXEC
 ```
 
-- **BOM→LHR business class** — realistic long-haul executive travel, distance derived from our lookup (~9,358 km), emissions ~5,400 kgCO₂e for a single trip (this flags as a potential outlier)
-- **No distance column** — left blank to demonstrate derivation from airport codes
-- **Separate hotel rows** — Concur books flights and hotels as separate line items; they share a trip date range but have different `travel_type` values
-- **Mix of cabin classes** — economy for domestic, business for long-haul, to show the multiplier effect
-- **Train travel** (DEL→BOM, 1,400 km) — ground transport row with explicit distance
+- BOM→LHR in business class — realistic long-haul executive travel, ~9,358 km, comes out around 5,400 kgCO₂e for one trip. That's the kind of number an analyst should see and verify
+- No distance column — left blank to show that the parser derives it from airport codes
+- Separate hotel rows — Concur books flights and hotels as separate line items with the same date range
+- Mix of cabin classes — economy for domestic short-haul, business for international, to show the multiplier effect in practice
+- Train row (DEL→BOM, 1,400 km) — with explicit distance, to show ground transport handling
 
-### What Would Break in Real Deployment
-1. **Unknown airport pairs** — our lookup table covers ~40 common pairs. Any pair not in the table gets the 2,000 km fallback, which could be wildly wrong (DEL→SYD is 10,000 km).
-2. **Multi-leg flights** — Concur often records connections as a single trip or as separate legs. The emission factor should apply per leg, not per OD pair if connecting.
-3. **Navan vs Concur column names** — both platforms have slightly different export schemas. We handle common column aliases but a real integration would need platform-specific adapters.
-4. **Personal car mileage claims** — employees driving personal cars for business don't appear in Concur. They appear in expense reports (different system).
-5. **Rail vs bus vs metro** — ground transport in Concur is often just "taxi" regardless of actual mode. Emission factors differ significantly (train: 0.041 vs taxi: 0.209 kgCO₂e/km).
+### What would break in production
+
+The airport pair table covers common routes. Anything not in it gets 2,000 km, which could be badly wrong (DEL→SYD is actually ~10,000 km). Multi-leg connections are recorded as a single OD pair in Concur — the emission factor should apply per leg. Personal car mileage claims don't appear in Concur at all; they come from expense reports in a different system. Ground transport mode is often just "taxi" in Concur regardless of actual mode — train and taxi have very different emission factors (0.041 vs 0.209 kgCO₂e/km).
