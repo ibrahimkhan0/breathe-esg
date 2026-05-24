@@ -100,5 +100,6 @@ ingest('utility_electricity', UTILITY_CSV, parse_utility)
 ingest('corporate_travel', TRAVEL_CSV, parse_travel)
 
 # Approve a few for realism
-EmissionRecord.objects.filter(tenant=tenant, status='pending')[:3].update(status='approved')
+ids = list(EmissionRecord.objects.filter(tenant=tenant, status='pending').values_list('id', flat=True)[:4])
+EmissionRecord.objects.filter(id__in=ids).update(status='approved')
 print("✓ Seed complete")
