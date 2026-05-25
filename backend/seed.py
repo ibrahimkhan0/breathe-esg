@@ -4,6 +4,12 @@ import django
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'core.settings')
 django.setup()
 
+from emissions.models import EmissionRecord, IngestionBatch, AuditLog
+AuditLog.objects.all().delete()
+EmissionRecord.objects.all().delete()
+IngestionBatch.objects.all().delete()
+print("✓ Database cleared")
+
 from django.contrib.auth.models import User
 from emissions.models import Tenant, TenantUser
 
