@@ -1,6 +1,6 @@
 # Breathe ESG
 
-Emissions data ingestion and analyst review tool. Built for the Breathe ESG intern assignment.
+Emissions data ingestion and analyst review tool.
 
 **Live app:** https://breathe-esg-u3cq.onrender.com  
 **API:** https://breathe-esg-api-56aw.onrender.com/api  
